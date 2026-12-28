@@ -40,13 +40,15 @@ different vibration signature.
 
 **[Get TouchMac →](https://github.com/SuzalShrestha/touchmac/releases/latest)**
 
-Or build from source (below). Until releases are notarized, the binary is ad-hoc signed — after
-unzipping, clear quarantine once:
+Or build from source (below).
 
-```sh
-xattr -cr ~/Downloads/TouchMac.app
-open ~/Downloads/TouchMac.app
-```
+The release is **not notarized by Apple**, so macOS blocks the first open:
+
+1. Unzip and move TouchMac to Applications. Open it, then click **Done** in the warning.
+2. Open **System Settings → Privacy & Security** and scroll down to Security.
+3. Click **Open Anyway** next to TouchMac, and confirm.
+
+You do this once for each downloaded copy. Leave Gatekeeper on.
 
 ## Updates
 
@@ -275,8 +277,8 @@ Command Line Tools 27 SDK lacks SwiftUI's macro plugin. `make_app.sh` falls
 back to the 26 SDK the tools also ship. With plain `swift build`, run
 `SDKROOT=$(xcode-select -p)/SDKs/MacOSX26.sdk swift build`, or use Xcode.
 
-**"App is damaged" / can't open the download** — run
-`xattr -cr /path/to/TouchMac.app`, then open again.
+**macOS says it cannot verify TouchMac** — the release is not notarized. Follow the steps under
+[Download](#download).
 
 **Remove everything** — Settings → Sensor → Uninstall (if a helper is installed), then delete the app
 and `~/Library/Application Support/TouchMac`.
@@ -288,9 +290,9 @@ and `~/Library/Application Support/TouchMac`.
 - A hard bump of the MacBook or the desk can still look like a tap. In 25 minutes of ordinary use of
   one Mac, 9 to 17 bumps passed the tap filter, before zone matching.
 - Calibration belongs to one desk. Calibrate again when you move.
-- The `.app` is ad-hoc signed, not notarized. The first download needs
-  `xattr -cr`. macOS ties privacy permissions
-  to the signature, so after rebuilding you may need to grant them again.
+- The `.app` is ad-hoc signed, not notarized, so the first open needs a step in System Settings
+  (see [Download](#download)). macOS ties privacy permissions to the signature, so after an update
+  you may need to grant them again.
 - Media keys use a synthesized system event and need Accessibility permission.
 
 ## Contributing
