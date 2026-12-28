@@ -57,8 +57,13 @@ public struct Classifier {
             (0..<dims).map { d in rows.reduce(0) { $0 + $1[d] } / Double(rows.count) }
         }
         let center = mean(all)
-        let scale = (0..<dims).map { d in
-            max((all.reduce(0) { $0 + ($1[d] - center[d]) * ($1[d] - center[d]) } / Double(all.count)).squareRoot(), 1e-3)
+        // small steps with plain types: the compiler of Xcode 16 gives up on longer expressions
+        let scale = (0..<dims).map { d -> Double in
+            let squares = all.reduce(0.0) { sum, row in
+                let off = row[d] - center[d]
+                return sum + off * off
+            }
+            return max((squares / Double(all.count)).squareRoot(), 1e-3)
         }
         func standardize(_ v: [Double]) -> [Double] { (0..<dims).map { (v[$0] - center[$0]) / scale[$0] } }
 
@@ -72,9 +77,13 @@ public struct Classifier {
         }
         let freedom = Double(max(all.count - groups.count, 1))
         // the floor: nobody taps ten times exactly alike, so ten equal taps must not mean "nothing else"
-        let sphere = max((0..<dims).reduce(0) { $0 + cov[$1][$1] } / freedom / Double(dims), 0.05)
+        var trace = 0.0
+        for i in 0..<dims { trace += cov[i][i] }
+        let sphere = max(trace / freedom / Double(dims), 0.05)
+        let keep = (1 - Self.shrinkage) / freedom
         for i in 0..<dims {
-            for j in 0..<dims { cov[i][j] = (1 - Self.shrinkage) * cov[i][j] / freedom + (i == j ? Self.shrinkage * sphere : 0) }
+            for j in 0..<dims { cov[i][j] *= keep }
+            cov[i][i] += Self.shrinkage * sphere
         }
         self.center = center
         self.scale = scale
@@ -86,14 +95,19 @@ public struct Classifier {
         guard !zones.isEmpty, feature.count >= center.count, feature.allSatisfy(\.isFinite) else { return nil }
         let v = center.indices.map { (feature[$0] - center[$0]) / scale[$0] }
         let squared = zones.map { zone -> Double in
-            let d = v.indices.map { v[$0] - zone.mean[$0] }
-            return d.indices.reduce(0) { sum, i in sum + d[i] * d.indices.reduce(0) { $0 + precision[i][$1] * d[$1] } }
+            let d: [Double] = v.indices.map { v[$0] - zone.mean[$0] }
+            var sum = 0.0
+            for i in d.indices { for j in d.indices { sum += d[i] * precision[i][j] * d[j] } }
+            return sum
         }
         let best = squared.indices.min { squared[$0] < squared[$1] }!
         // distance grows with the number of features; the limits are for the seven basic ones
         let perDimension = Double(TapFeature.baseCount) / Double(center.count)
-        let evidence = squared.reduce(0) { $0 + exp(-0.5 * ($1 - squared[best])) }
-        return Match(zone: zones[best].id, confidence: 1 / evidence, distance: (max(squared[best], 0) * perDimension).squareRoot())
+        let nearest = squared[best]
+        var evidence = 0.0
+        for s in squared { evidence += exp(-0.5 * (s - nearest)) }
+        let distance = (max(nearest, 0) * perDimension).squareRoot()
+        return Match(zone: zones[best].id, confidence: 1 / evidence, distance: distance)
     }
 
     /// The zone to act on, or nil when the tap is unclear: no action is better than the wrong one.

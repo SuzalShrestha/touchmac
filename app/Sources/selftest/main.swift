@@ -245,8 +245,9 @@ run("gyro_rest_bias_is_removed") {
         engine.onTap = { got.append($0) }
         let d = directions[zone]!.map { ($0 + Double.random(in: -0.15...0.15, using: &rng)) / 30 }  // 30: deg/s per g
         let strength = 0.05 * Double.random(in: 0.8...1.4, using: &rng)
-        let accel = [0, 0, 1.0 / 900]
-        let samples = stream(of: accel + d.map { $0 * 1 } + [log10(strength)], at: 5, from: 3, to: 5.5, rng: &rng)
+        let accel: [Double] = [0, 0, 1.0 / 900]
+        let feature: [Double] = accel + d + [log10(strength)]
+        let samples = stream(of: feature, at: 5, from: 3, to: 5.5, rng: &rng)
         deliver(samples, to: engine, jitter: 0.02, rng: &rng) { _ in }
         check(got.count == 1, "\(zone): \(got.count) taps")
         return got[0].vector
@@ -336,10 +337,14 @@ run("learns_from_the_users_own_taps") {
     func r(_ s: Double) -> Double { Double.random(in: -s...s, using: &rng) }
     // two zones that differ only in which way the Mac moves first
     func taps(_ sign: Double, first: Double) -> [[Double]] {
-        (0..<10).map { _ in
-            [0, 0, 0, 0.6, 0.5, -0.6].map { $0 + r(0.05) } + [-1 + r(0.1)] + (0..<18).map { ($0 < 4 ? sign * first : 0) + r(0.2) } + [
-                0.004 + r(0.003), 0.2,
-            ]
+        (0..<10).map { _ -> [Double] in
+            let whole: [Double] = [0, 0, 0, 0.6, 0.5, -0.6]
+            var v: [Double] = whole.map { $0 + r(0.05) }
+            v.append(-1 + r(0.1))
+            for i in 0..<18 { v.append((i < 4 ? sign * first : 0) + r(0.2)) }
+            v.append(0.004 + r(0.003))
+            v.append(0.2)
+            return v
         }
     }
     let alike = ["L1": taps(1, first: 1), "R1": taps(-1, first: 1)]

@@ -177,8 +177,10 @@ public final class TapEngine {
         if gyroLive, gyro.last!.t <= end, t < end + gyroWaitSec { return }
         let before = gyro.filter { $0.t < onset - 0.005 && $0.t > onset - biasSec && $0.t > lastFireOnset + Self.refractorySec }
         if before.count >= 40 {  // fewer right after another tap: its bias is still good
+            var sum = (x: 0.0, y: 0.0, z: 0.0)
+            for s in before { sum.x += s.x; sum.y += s.y; sum.z += s.z }
             let n = Double(before.count)
-            gyroBias = (before.reduce(0) { $0 + $1.x } / n, before.reduce(0) { $0 + $1.y } / n, before.reduce(0) { $0 + $1.z } / n)
+            gyroBias = (sum.x / n, sum.y / n, sum.z / n)
         }
         onsetT = nil
         accelDone = false
