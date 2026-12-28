@@ -1,231 +1,181 @@
 import SwiftUI
+import TouchMacCore
 
-/// First-run guide: hardware check → helper → permissions → calibration.
-/// Each step opens with a picture: the rendered desk, then flat isometric drawings.
+/// First run: see the idea, feel a first tap, choose the spots, then calibrate.
 struct OnboardingView: View {
     @Environment(AppState.self) private var state
     let done: () -> Void
     @State private var step: Int
-    @State private var permissionTick = 0
+    @State private var spots: Int?  // nil: keep the user's own layout
+    @State private var tapsAtStart = 0
 
-    init(done: @escaping () -> Void, startAt step: Int = 0) {
+    init(startAt step: Int = 0, done: @escaping () -> Void) {
         self.done = done
         _step = State(initialValue: step)
     }
 
+    private var felt: Bool { state.feltTaps > tapsAtStart }
+
     var body: some View {
         VStack(spacing: 0) {
-            hero
-                .frame(height: 250)
+            picture
                 .frame(maxWidth: .infinity)
+                .frame(height: 262)
                 .background(Color.canvas)
-                .clipped()
                 .overlay(alignment: .bottom) { Rectangle().fill(Color.hairline).frame(height: 1) }
-
-            VStack(alignment: .leading, spacing: 14) {
-                switch step {
-                case 0: welcome
-                case 1: helper
-                case 2: permissions
-                default: calibrate
-                }
+            VStack(spacing: Space.s) {
+                Text(title).font(.title.weight(.semibold))
+                Text(detail).font(.title3).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if step == 1 { sensorStatus.padding(.top, Space.m) }
+                if step == 2 { layoutChoice.padding(.top, Space.m) }
             }
-            .padding(.horizontal, 36)
-            .padding(.top, 26)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .id(step)
-            // the old step leaves at once, so two steps never overlap
-            .transition(.asymmetric(insertion: .opacity.combined(with: .offset(x: 24)), removal: .identity))
-
-            HStack(spacing: 12) {
-                HStack(spacing: 6) {
-                    ForEach(0..<4) { i in
-                        Capsule()
-                            .fill(i == step ? Color.ink : Color.ink.opacity(0.18))
-                            .frame(width: i == step ? 18 : 6, height: 6)
-                    }
-                }
-                .animation(.snappy, value: step)
-                .accessibilityLabel("Step \(step + 1) of 4")
-                Spacer()
-                if step > 0 {
-                    Button("Back") { withAnimation { step -= 1 } }.buttonStyle(.inkQuiet)
-                }
-                footerButtons
-            }
-            .padding(.horizontal, 28)
-            .padding(.vertical, 20)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, Space.xxl)
+            .padding(.top, Space.xl)
+            Spacer(minLength: 0)
+            footer
         }
-        .frame(width: 640, height: 590)
+        .frame(width: 560, height: 560)
         .background(Color.surface)
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            permissionTick += 1
+        .onAppear {
+            state.endTraining()
+            state.isWelcoming = true
+            // a new user starts with three; someone who comes back keeps what they have
+            let isNew = state.config.zones.allSatisfy(\.samples.isEmpty)
+            spots = isNew || Set(state.activeZones) == AppConfig.threeSpots ? 3 : state.activeZones.count == calibrationOrder.count ? 6 : nil
         }
+        .onDisappear { state.isWelcoming = false }
+        .motion(Motion.move, value: step)
+        .motion(Motion.tap, value: felt)
     }
 
-    @ViewBuilder
-    private var hero: some View {
+    @ViewBuilder private var picture: some View {
         switch step {
-        case 0: DeskPicture()
-        case 1: SensorIllustration()
-        case 2: PermissionIllustration()
-        default: DeskIllustration(rippling: "R1", tapDots: 6)
+        case 0: DemoDesk(zones: Set(calibrationOrder))
+        case 1: SignalTrace().frame(height: 130).padding(.horizontal, Space.xxl)
+        default: DemoDesk(zones: spots == 3 ? AppConfig.threeSpots : spots == 6 ? Set(calibrationOrder) : Set(state.activeZones))
         }
     }
 
-    @ViewBuilder
-    private var footerButtons: some View {
+    private var title: String {
+        switch step {
+        case 0: return "Your desk is a set of buttons"
+        case 1: return state.sensor == .unsupported ? "This Mac cannot feel taps" : felt ? "TouchMac felt that" : "Now tap your desk"
+        default: return "How many spots?"
+        }
+    }
+
+    private var detail: String {
         switch step {
         case 0:
-            if state.hardwarePresent {
-                Button("Continue") { withAnimation { step = 1 } }
-                    .buttonStyle(.ink).keyboardShortcut(.defaultAction)
-            } else {
-                Button("Close", action: done).buttonStyle(.ink).keyboardShortcut(.defaultAction)
-            }
+            return
+                "Tap the table beside your MacBook to open an app, change the volume or run a shortcut. The motion sensor inside your Mac feels the tap."
         case 1:
-            Button(state.sensorAlive ? "Continue" : "Skip for Now") { withAnimation { step = 2 } }
-                .buttonStyle(InkButtonStyle(prominent: state.sensorAlive))
-                .keyboardShortcut(.defaultAction)
-        case 2:
-            Button("Continue") { withAnimation { step = 3 } }
-                .buttonStyle(.ink).keyboardShortcut(.defaultAction)
-        default:
-            if state.sensorAlive {
-                Button("Later", action: done).buttonStyle(.inkQuiet)
-                Button("Start Calibration") {
-                    done()
-                    state.calibrate(calibrationOrder)
-                }
-                .buttonStyle(.ink).keyboardShortcut(.defaultAction)
-            } else {
-                Button("Finish", action: done).buttonStyle(.ink).keyboardShortcut(.defaultAction)
-            }
+            return felt
+                ? "That is all it takes."
+                : SensorProblem(state.sensor)?.detail
+                    ?? "Tap once with a finger, on the table beside your MacBook. Use about the strength of a knock."
+        default: return "You can change this later. TouchMac now learns each spot from ten taps."
         }
     }
 
-    private func heading(_ title: String, _ body: String) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.display(26)).foregroundStyle(Color.ink)
-            Text(body)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .lineSpacing(2)
-        }
-    }
-
-    @ViewBuilder
-    private var welcome: some View {
-        heading(
-            "Your desk becomes six buttons",
-            "Tap the table beside your MacBook to open apps, take screenshots or control music. TouchMac reads the motion sensor that is already inside your Mac."
-        )
-        CheckRow(
-            ok: state.hardwarePresent,
-            title: state.hardwarePresent ? "Motion sensor found" : "Motion sensor not found",
-            detail: state.hardwarePresent
-                ? "This Mac is supported." : "TouchMac needs an Apple Silicon MacBook that exposes the SPU accelerometer. It cannot work on this Mac."
-        )
-    }
-
-    @ViewBuilder
-    private var helper: some View {
-        heading(
-            "Install the sensor helper",
-            "macOS lets only the system read the motion sensor. A small helper does this for TouchMac. It starts with your Mac and only sends motion data. It never runs your actions."
-        )
-        if state.sensorAlive {
-            CheckRow(ok: true, title: "Sensor live", detail: "Data is arriving. You are ready.")
-        } else if state.helperStatus == .installed {
-            HStack(spacing: 10) {
-                ProgressView().controlSize(.small)
-                Text("Waiting for the sensor…").foregroundStyle(.secondary)
-            }
+    @ViewBuilder private var sensorStatus: some View {
+        if felt {
+            StatusMark(kind: .good).font(.system(size: 34)).transition(.scale.combined(with: .opacity))
+        } else if state.sensor == .starting {
+            ProgressView().controlSize(.small)
         } else {
-            HStack(spacing: 12) {
-                Button {
-                    state.installHelper()
-                } label: {
-                    Label("Install Helper", systemImage: "lock.shield")
-                }
-                .buttonStyle(.ink)
-                .disabled(state.helperBusy)
-                Text("You enter your password once.").font(.caption).foregroundStyle(.secondary)
-            }
+            SensorProblemButton().controlSize(.large)
         }
     }
 
-    @ViewBuilder
-    private var permissions: some View {
-        heading(
-            "Optional permissions",
-            "Grant these only if you plan to use the actions that need them. You can do this later in Settings.")
-        VStack(spacing: 8) {
-            ForEach(Permission.allCases) { p in
-                CheckRow(ok: p.granted, title: p.title, detail: p.purpose) {
-                    if !p.granted { Button("Grant…") { p.request() }.buttonStyle(.inkQuiet) }
-                }
-            }
-        }
-        .id(permissionTick)
-    }
-
-    @ViewBuilder
-    private var calibrate: some View {
-        heading(
-            "Teach TouchMac your desk",
-            "Tap each of the six spots 10 times. TouchMac learns how each spot feels and shows how well it can tell them apart. It takes about two minutes."
-        )
-        if !state.sensorAlive {
-            Label("Install the sensor helper first. You can calibrate later from the Desk page.", systemImage: "info.circle")
-                .font(.callout)
-                .foregroundStyle(.orange)
+    private var layoutChoice: some View {
+        HStack(spacing: Space.m) {
+            choice(3, "Three", "Right most often")
+            choice(6, "Six", "More actions")
         }
     }
-}
 
-struct CheckRow<Trailing: View>: View {
-    let ok: Bool
-    let title: String
-    let detail: String
-    @ViewBuilder var trailing: Trailing
-
-    var body: some View {
-        HStack(alignment: .center, spacing: 12) {
-            Image(systemName: ok ? "checkmark.circle.fill" : "circle.dashed")
-                .foregroundStyle(ok ? Color.live : .secondary)
-                .font(.title3)
-            VStack(alignment: .leading, spacing: 2) {
+    private func choice(_ n: Int, _ title: String, _ detail: String) -> some View {
+        let on = spots == n
+        let shape = RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
+        return Button {
+            spots = n
+        } label: {
+            VStack(spacing: 2) {
                 Text(title).font(.headline)
-                Text(detail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(detail).font(.callout).foregroundStyle(.secondary)
             }
-            Spacer(minLength: 0)
-            trailing
+            .frame(width: 180)
+            .padding(.vertical, Space.m)
+            .background(on ? Color.tap.opacity(0.1) : .clear, in: shape)
+            .overlay(shape.strokeBorder(on ? Color.tap : Color.hairline, lineWidth: on ? 2 : 1))
+            .contentShape(shape)
         }
-        .padding(12)
-        .background(Color.canvas, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.hairline))
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    private var footer: some View {
+        HStack {
+            if step > 0 { Button("Back") { step -= 1 } } else { Button("Not Now", action: done).keyboardShortcut(.cancelAction) }
+            Spacer()
+            HStack(spacing: 6) {
+                ForEach(0..<3) { i in Circle().fill(i == step ? Color.tap : Color.primary.opacity(0.18)).frame(width: 7, height: 7) }
+            }
+            .accessibilityElement()
+            .accessibilityLabel("Step \(step + 1) of 3")
+            Spacer()
+            switch step {
+            case 0:
+                Button("Continue") {
+                    tapsAtStart = state.feltTaps
+                    step = 1
+                }
+                .primaryButton().keyboardShortcut(.defaultAction)
+            case 1:
+                if state.sensor == .unsupported {
+                    Button("Close", action: done).primaryButton().keyboardShortcut(.defaultAction)
+                } else if felt {
+                    Button("Continue") { step = 2 }.primaryButton().keyboardShortcut(.defaultAction)
+                } else {
+                    Button("Skip") { step = 2 }
+                }
+            default:
+                Button(state.sensorAlive ? "Start Calibration" : "Finish") {
+                    if let spots { state.useSpots(spots == 3 ? AppConfig.threeSpots : Set(calibrationOrder)) }
+                    done()
+                    state.isWelcoming = false
+                    if state.sensorAlive { state.calibrate(state.activeZones) }
+                }
+                .primaryButton().keyboardShortcut(.defaultAction)
+            }
+        }
+        .controlSize(.large)
+        .padding(Space.xl)
     }
 }
 
-extension CheckRow where Trailing == EmptyView {
-    init(ok: Bool, title: String, detail: String) {
-        self.init(ok: ok, title: title, detail: detail) { EmptyView() }
-    }
-}
-
-/// The rendered desk, filling its frame (no overlays).
-struct DeskPicture: View {
-    @Environment(\.colorScheme) private var scheme
-    @State private var image: NSImage?
+/// The desk with one spot after another being tapped.
+private struct DemoDesk: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let zones: Set<String>
+    @State private var beat = 0
 
     var body: some View {
-        ZStack {
-            if let image = DeskRender.cached(dark: scheme == .dark)?.nsImage ?? image {
-                Image(nsImage: image).resizable().aspectRatio(contentMode: .fill)
+        let order = calibrationOrder.filter(zones.contains)
+        let current = order[beat % order.count]
+        DeskMap(zones: zones, laptopWidth: 190, spacing: 26) { id in
+            SpotPad(size: 40, isActive: id == current, pulses: id == current ? beat + 1 : 0)
+        }
+        .task(id: zones) {
+            guard !reduceMotion else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1.1))
+                beat += 1
             }
         }
-        .task(id: scheme) { image = await DeskRender.output(dark: scheme == .dark)?.nsImage }
-        .accessibilityHidden(true)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("A MacBook on a desk with \(zones.count) tap spots around it")
     }
 }

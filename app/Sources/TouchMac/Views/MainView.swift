@@ -3,95 +3,71 @@ import TouchMacCore
 
 enum Page: String, CaseIterable, Identifiable {
     case desk = "Desk"
-    case sensitivity = "Sensitivity"
     case activity = "Activity"
-    case settings = "Settings"
     var id: Self { self }
-
-    var symbol: String {
-        switch self {
-        case .desk: return "hand.tap"
-        case .sensitivity: return "waveform.path.ecg"
-        case .activity: return "list.bullet.rectangle"
-        case .settings: return "gearshape"
-        }
-    }
 }
 
 struct MainView: View {
     @Environment(AppState.self) private var state
-    @Environment(\.openWindow) private var openWindow
-    @Environment(\.dismissWindow) private var dismissWindow
     @AppStorage("onboarded") private var onboarded = false
-    @AppStorage("openWindowAtLaunch") private var openWindowAtLaunch = true
-    @State private var page: Page?
-    @State private var editingZone: ZoneConfig?
+    @State private var page: Page
+    @State private var selected: String?
 
-    init(page: Page = .desk) {
+    init(page: Page = .desk, selected: String? = nil) {
         _page = State(initialValue: page)
+        _selected = State(initialValue: selected)
     }
 
     var body: some View {
         @Bindable var state = state
-        NavigationSplitView {
-            List(Page.allCases, selection: $page) { p in
-                Label(p.rawValue, systemImage: p.symbol)
-            }
-            .navigationSplitViewColumnWidth(min: 190, ideal: 200, max: 250)
-            .safeAreaInset(edge: .bottom) {
-                SensorStatusView().padding(12)
-            }
-        } detail: {
-            VStack(spacing: 0) {
-                if let notice = state.notice {
-                    NoticeBar(text: notice) { state.notice = nil }
-                }
-                switch page ?? .desk {
-                case .desk: DeskView(edit: { editingZone = $0 }, goToSettings: { page = .settings })
-                case .sensitivity: SensitivityView()
+        Group {
+            if state.training != nil {
+                TrainingView().transition(.opacity)
+            } else {
+                switch page {
+                case .desk: DeskView(selected: $selected)
                 case .activity: ActivityView()
-                case .settings: SettingsView(showWelcome: { onboarded = false })
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color.canvas)
-            .navigationTitle(page?.rawValue ?? "TouchMac")
-            .toolbar {
-                ToolbarItemGroup(placement: .primaryAction) {
-                    Toggle(isOn: $state.testMode) {
-                        Label("Test Mode", systemImage: "eye")
-                    }
-                    .help("Test mode: zones light up, but no actions run")
-                    Toggle(isOn: $state.enabled) {
-                        Label(state.enabled ? "Enabled" : "Paused", systemImage: state.enabled ? "pause.circle" : "play.circle")
-                    }
-                    .help(state.enabled ? "Pause tap detection" : "Resume tap detection")
                 }
             }
         }
-        .frame(minWidth: 920, minHeight: 660)
-        .sheet(item: $editingZone) { zone in
-            ZoneEditorView(zone: zone).environment(state)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.canvas)
+        .motion(Motion.move, value: state.training == nil)
+        .inspector(isPresented: inspectorShown) {
+            Group {
+                if let selected { SpotInspector(zone: state.zone(selected)).id(selected) }
+            }
+            .inspectorColumnWidth(min: 290, ideal: 310, max: 380)
         }
+        .navigationTitle("TouchMac")
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                Picker("View", selection: $page) {
+                    ForEach(Page.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .disabled(state.training != nil)
+            }
+            ToolbarItem(placement: .primaryAction) { Spacer() }  // or the switches stick to the picker
+            ToolbarItemGroup(placement: .primaryAction) {
+                Toggle(isOn: $state.testMode) { Label("Test Mode", systemImage: "eye").labelStyle(.titleAndIcon) }
+                    .help("Test mode: spots light up, but no action runs")
+                Toggle(isOn: Binding(get: { !state.enabled }, set: { state.enabled = !$0 })) {
+                    Label("Pause", systemImage: "pause").labelStyle(.titleAndIcon)
+                }
+                .help(state.enabled ? "Pause tap detection" : "Resume tap detection")
+            }
+        }
+        .frame(minWidth: 940, minHeight: 640)
         .sheet(isPresented: Binding(get: { !onboarded }, set: { onboarded = !$0 })) {
-            OnboardingView(done: { onboarded = true }).environment(state)
+            OnboardingView { onboarded = true }
         }
-        .overlay {
-            if state.calibratingZone != nil {
-                CalibrationOverlay().transition(.opacity)
-            }
-        }
-        .animation(.easeInOut(duration: 0.25), value: state.calibratingZone == nil)
-        .onAppear {
-            state.openMainWindow = {
-                openWindow(id: "main"); NSApp.activate()
-            }
-            NSApp.setActivationPolicy(.regular)
-            if !state.didLaunch {
-                state.didLaunch = true
-                if onboarded && !openWindowAtLaunch { dismissWindow(id: "main") }
-            }
-        }
+        .onChange(of: page) { selected = nil }
+        .onChange(of: state.activeZones) { if let selected, !state.activeZones.contains(selected) { self.selected = nil } }
+    }
+
+    private var inspectorShown: Binding<Bool> {
+        Binding(get: { selected != nil && page == .desk && state.training == nil }, set: { if !$0 { selected = nil } })
     }
 }
 
@@ -99,310 +75,282 @@ struct MainView: View {
 
 struct DeskView: View {
     @Environment(AppState.self) private var state
-    let edit: (ZoneConfig) -> Void
-    let goToSettings: () -> Void
-    @State private var hovered: String?
+    @Binding var selected: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            PageHeader(
-                title: "Your desk",
-                subtitle: "Click a spot on the desk, or its key below, to choose what a tap does."
-            ) {
-                HStack(spacing: 10) {
-                    QualityChip()
-                    calibrateMenu
+        VStack(spacing: 0) {
+            SetupBanner()
+                .padding(.horizontal, Space.xl)
+                .padding(.top, Space.l)
+            GeometryReader { geo in
+                // three columns: card, MacBook, card; the MacBook takes what the cards leave
+                let gap = geo.size.width > 800 ? Space.xl : Space.m
+                let card = min(max(geo.size.width * 0.2, 142), 200)
+                let laptop = min(geo.size.width - 2 * card - 4 * gap, (geo.size.height - 130) / 0.74 * 0.86, 430)
+                DeskMap(zones: Set(state.activeZones), laptopWidth: max(laptop, 200), spacing: gap) { id in
+                    SpotCard(zone: state.zone(id), isSelected: selected == id) { selected = selected == id ? nil : id }
+                        .frame(width: card)
                 }
+                .frame(width: geo.size.width, height: geo.size.height)
             }
+            .motion(Motion.move, value: state.activeZones)
+            StatusBar()
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { selected = nil }
+    }
+}
 
-            if !state.sensorAlive {
-                SensorOfflineCard(goToSettings: goToSettings)
-            }
+/// One spot: what a tap there does. A desk tap lights it, a click edits it.
+struct SpotCard: View {
+    @Environment(AppState.self) private var state
+    let zone: ZoneConfig
+    let isSelected: Bool
+    let select: () -> Void
+    @State private var hovering = false
+    @State private var pulses = 0
 
-            DeskStage(
-                highlighted: hovered,
-                onSelect: { edit(state.zone($0)) },
-                onHover: { hovered = $0 }
-            )
-            .frame(maxWidth: .infinity)
-            .layoutPriority(1)  // gets the height left over first; keeps its aspect
-
-            HStack(spacing: 10) {
-                ForEach(deskOrder, id: \.self) { id in
-                    ZoneKey(
-                        zoneID: id, highlighted: hovered == id, edit: { edit(state.zone(id)) },
-                        onHover: { inside in
-                            if inside { hovered = id } else if hovered == id { hovered = nil }
-                        })
-                    if id == "L1" || id == "F2" {
-                        Spacer().frame(width: 6)  // left, front and right groups, as on the desk
+    var body: some View {
+        let lit = state.flashZone == zone.id
+        let shape = RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
+        Button(action: select) {
+            VStack(alignment: .leading, spacing: Space.s) {
+                HStack(spacing: Space.s) {
+                    ActionIcon(action: zone.action, size: 28)
+                    Spacer(minLength: 0)
+                    if !zone.isCalibrated {
+                        Text("Calibrate").font(.caption.weight(.medium)).foregroundStyle(Color.caution)
+                    } else if zone.doubleAction != .none {
+                        HStack(spacing: Space.xs) {
+                            Text("2×").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                            ActionIcon(action: zone.doubleAction, size: 20)
+                        }
+                        .help("Double tap: \(zone.doubleAction.label)")
                     }
                 }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(zone.action.label).font(.body.weight(.semibold)).lineLimit(1)
+                    Text(zone.name).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
             }
-            .frame(height: 124)
-            Spacer(minLength: 0)
+            .padding(Space.m)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.surface, in: shape)
+            .background(
+                shape.fill(Color.black.opacity(0.001)).shadow(
+                    color: .black.opacity(hovering ? 0.14 : 0.06), radius: hovering ? 9 : 4, y: hovering ? 4 : 2)
+            )
+            .overlay(shape.fill(Color.tap.opacity(lit ? 0.16 : 0)))
+            .overlay(shape.strokeBorder(isSelected || lit ? Color.tap : Color.hairline, lineWidth: isSelected || lit ? 2 : 1))
+            .contentShape(shape)
         }
-        .padding(.horizontal, 28)
-        .padding(.top, 22)
-        .padding(.bottom, 24)
-    }
-
-    private var calibrateMenu: some View {
-        let missing = calibrationOrder.filter { !state.zone($0).isCalibrated }
-        return Menu {
-            Button("Calibrate All Zones") { state.calibrate(calibrationOrder) }
-            Button("Calibrate Missing Zones") { state.calibrate(missing) }
-                .disabled(missing.isEmpty)
-        } label: {
-            Label("Calibrate", systemImage: "scope")
-        } primaryAction: {
-            state.calibrate(missing.isEmpty ? calibrationOrder : missing)
-        }
-        .menuStyle(.button)
-        .buttonStyle(.borderedProminent)
-        .tint(Color.ink)
-        .fixedSize()
-        .disabled(!state.sensorAlive)
-        .help(state.sensorAlive ? "Tap each zone 10 times to teach TouchMac how it feels" : "Start the sensor first")
+        .buttonStyle(.plain)
+        .background { Ripple(shape: shape, trigger: pulses) }
+        .scaleEffect(lit ? 0.97 : 1)
+        .motion(Motion.tap, value: lit)
+        .motion(Motion.quick, value: hovering)
+        .onHover { hovering = $0 }
+        .onChange(of: state.tapCount) { if state.flashZone == zone.id { pulses += 1 } }
+        .accessibilityLabel("\(zone.name): \(zone.action.label)" + (zone.doubleAction == .none ? "" : ", double tap: \(zone.doubleAction.label)"))
+        .accessibilityValue(zone.isCalibrated ? "" : "Not calibrated")
+        .accessibilityHint("Edit this spot")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 
-struct SensorOfflineCard: View {
-    @Environment(AppState.self) private var state
-    let goToSettings: () -> Void
+/// The app's own icon for "Open app", else a symbol.
+struct ActionIcon: View {
+    let action: TapAction
+    var size: CGFloat = 28
 
     var body: some View {
-        HStack(spacing: 14) {
-            Image(systemName: state.hardwarePresent ? "sensor" : "exclamationmark.triangle.fill")
-                .font(.title2)
-                .foregroundStyle(.orange)
-                .frame(width: 30)
+        if case .openApp(let path) = action {
+            Image(nsImage: NSWorkspace.shared.icon(forFile: path)).resizable().frame(width: size, height: size).accessibilityHidden(true)
+        } else {
+            SymbolTile(symbol: action.symbol, color: action == .none ? .secondary : .tap, size: size)
+        }
+    }
+}
+
+/// The one thing to do next, or nothing at all.
+struct SetupBanner: View {
+    @Environment(AppState.self) private var state
+    @State private var refresh = 0
+
+    var body: some View {
+        Group {
+            if let notice = state.notice {
+                banner(.caution, notice, nil) { Button("Dismiss") { state.notice = nil } }
+            } else if let problem = SensorProblem(state.sensor) {
+                banner(.bad, problem.title, problem.detail) { SensorProblemButton() }
+            } else if !state.uncalibrated.isEmpty {
+                let all = state.uncalibrated.count == state.activeZones.count
+                let old = state.uncalibrated.contains { state.zone($0).hasOldCalibration }
+                banner(
+                    old ? .caution : .idle,
+                    old
+                        ? "Calibrate again for better accuracy"
+                        : all ? "Teach TouchMac your desk" : "\(state.uncalibrated.count) of your spots cannot be felt yet",
+                    old
+                        ? "TouchMac now reads taps in a more exact way, so your earlier calibration no longer fits. Your actions are kept."
+                        : all
+                            ? "Tap each spot ten times. It takes about \(state.activeZones.count > 3 ? "two minutes" : "a minute")."
+                            : "Calibrate them to use them."
+                ) {
+                    Button("Calibrate") { state.calibrate(state.uncalibrated) }.primaryButton().disabled(!state.sensorAlive)
+                }
+            } else if let p = missingPermission {
+                banner(.caution, "\(p.title) permission is off", p.purpose) { Button("Grant…") { p.request() } }
+            } else if state.testMode {
+                banner(.idle, "Test mode", "Tap the desk. Spots light up, but no action runs.") { Button("Turn Off") { state.testMode = false } }
+            }
+        }
+        .motion(Motion.move, value: state.sensor)
+        .id(refresh)  // permissions change outside the app: look again when the user comes back
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refresh += 1 }
+    }
+
+    private var missingPermission: Permission? {
+        state.activeZones.map(state.zone).flatMap { [$0.action, $0.doubleAction] }.compactMap(\.requiredPermission).first { !$0.granted }
+    }
+
+    private func banner<B: View>(_ kind: StatusMark.Kind, _ title: String, _ detail: String?, @ViewBuilder button: () -> B) -> some View {
+        HStack(spacing: Space.m) {
+            StatusMark(kind: kind).font(.title2)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.headline)
-                Text(detail).font(.callout).foregroundStyle(.secondary)
+                if let detail { Text(detail).font(.callout).foregroundStyle(.secondary) }
             }
-            Spacer()
-            if state.hardwarePresent {
-                switch state.helperStatus {
-                case .notInstalled, .outdated:
-                    Button(state.helperStatus == .outdated ? "Update Helper" : "Install Helper") { state.installHelper() }
-                        .buttonStyle(.ink)
-                        .disabled(state.helperBusy)
-                case .installed:
-                    Button("Troubleshoot", action: goToSettings).buttonStyle(.inkQuiet)
-                }
-            }
+            Spacer(minLength: Space.m)
+            button()
         }
-        .padding(14)
-        .background(Color.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(alignment: .leading) {
-            UnevenRoundedRectangle(topLeadingRadius: 14, bottomLeadingRadius: 14, style: .continuous)
-                .fill(.orange)
-                .frame(width: 4)
-        }
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.hairline))
+        .padding(.horizontal, Space.l)
+        .padding(.vertical, Space.m)
+        .card()
+        .accessibilityElement(children: .contain)
     }
+}
 
-    private var title: String {
-        guard state.hardwarePresent else { return "This Mac has no supported motion sensor" }
-        switch state.helperStatus {
-        case .notInstalled: return "Install the sensor helper to start"
-        case .outdated: return "The sensor helper needs an update"
-        case .installed: return "Waiting for the sensor"
-        }
-    }
+/// Words for every way the sensor can fail, shared by the banner, the settings and the welcome guide.
+struct SensorProblem {
+    let title: String
+    let detail: String
 
-    private var detail: String {
-        guard state.hardwarePresent else { return "TouchMac needs an Apple Silicon MacBook that exposes the SPU accelerometer." }
-        switch state.helperStatus {
-        case .notInstalled: return "A small background helper reads the sensor. You enter your password once."
-        case .outdated: return "This version of TouchMac ships a newer helper."
-        case .installed: return "The helper is installed, but no data is arriving yet. This normally takes a few seconds."
+    init?(_ state: SensorState) {
+        switch state {
+        case .live, .starting: return nil
+        case .unsupported:
+            title = "This Mac has no supported motion sensor"
+            detail = "TouchMac needs a MacBook with Apple silicon that has the built-in accelerometer."
+        case .needsHelper:
+            title = "Install the sensor helper"
+            detail = "This version of macOS lets only the system read the motion sensor. A small helper does it. You enter your password once."
+        case .helperOutdated:
+            title = "Update the sensor helper"
+            detail = "The installed helper belongs to an older TouchMac. You enter your password once."
+        case .stalled:
+            title = "No data from the motion sensor"
+            detail = "TouchMac keeps trying. If this stays, restart the sensor, or restart your Mac."
         }
     }
 }
 
-// MARK: - Shared pieces
-
-struct QualityChip: View {
+struct SensorProblemButton: View {
     @Environment(AppState.self) private var state
 
     var body: some View {
-        if let q = state.quality {
-            HStack(spacing: 6) {
-                Image(systemName: "checkmark.seal.fill")
-                Text("\(Int((q.accuracy * 100).rounded()))% accurate")
-            }
-            .font(.callout.weight(.semibold).monospacedDigit())
-            .foregroundStyle(qualityColor(q.accuracy))
-            .padding(.horizontal, 11)
-            .padding(.vertical, 6)
-            .background(qualityColor(q.accuracy).opacity(0.12), in: Capsule())
-            .help(helpText(q))
+        switch state.sensor {
+        case .needsHelper: Button("Install Helper…") { state.installHelper() }.primaryButton().disabled(state.helperBusy)
+        case .helperOutdated: Button("Update Helper…") { state.installHelper() }.primaryButton().disabled(state.helperBusy)
+        case .stalled: Button("Restart Sensor") { state.restartSensor() }
+        case .live, .starting, .unsupported: EmptyView()
         }
-    }
-
-    private func helpText(_ q: Classifier.Report) -> String {
-        let pairs = q.confusedWith.map { "\(state.zone($0.key).name) → \(state.zone($0.value).name)" }.sorted()
-        let base = "Calibration check: the share of your calibration taps that TouchMac puts back in the right zone."
-        return pairs.isEmpty ? base : base + "\nMix-ups: " + pairs.joined(separator: ", ")
     }
 }
 
-struct SensorStatusView: View {
+/// Bottom line of the desk: is it listening, what does it feel, and how accurate is it.
+struct StatusBar: View {
     @Environment(AppState.self) private var state
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                PulseDot(color: color, pulsing: state.sensorAlive && state.enabled)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title).font(.caption.weight(.semibold))
-                    Text(subtitle).font(.caption2).foregroundStyle(.secondary)
+        HStack(spacing: Space.l) {
+            ListeningLabel()
+            SignalTrace(showsThreshold: false).frame(maxWidth: 150).frame(height: 26)
+            Spacer(minLength: 0)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Space.l) {
+                    lastEvent; accuracyLabel
                 }
-                Spacer()
+                accuracyLabel
+                Color.clear.frame(width: 0, height: 0)
             }
-            Seismograph(compact: true)
-                .frame(height: 34)
-            if state.helperStatus == .outdated {
-                Button("Update Helper…") { state.installHelper() }
-                    .controlSize(.small)
-                    .disabled(state.helperBusy)
-                    .help("This version of TouchMac ships a newer sensor helper")
+            Menu("Calibrate") {
+                Button("All Spots") { state.calibrate(state.activeZones) }
+                ForEach(state.activeZones, id: \.self) { id in Button(state.zone(id).name) { state.calibrate([id]) } }
             }
+            .fixedSize()
+            .disabled(!state.sensorAlive)
+            Button("Check Accuracy") { state.checkAccuracy() }
+                .fixedSize()
+                .disabled(!state.sensorAlive || state.config.trainingSet.isEmpty)
+                .help("Tap the spots you are shown, and see how many taps are read correctly")
         }
-        .padding(10)
-        .background(Color.ink.opacity(0.05), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.hairline))
+        .padding(.horizontal, Space.xl)
+        .padding(.vertical, Space.m)
+        .background(Color.surface)
+        .overlay(alignment: .top) { Rectangle().fill(Color.hairline).frame(height: 1) }
+    }
+
+    private var lastEvent: some View {
+        Text(state.events.first?.text ?? "").font(.callout).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+    }
+
+    @ViewBuilder private var accuracyLabel: some View {
+        if let summary = accuracy {
+            Text(summary.text).font(.callout.weight(.medium).monospacedDigit()).help(summary.help).fixedSize()
+        }
+    }
+
+    private var accuracy: (text: String, help: String)? {
+        if let check = state.config.lastCheck {
+            let t = check.report.total
+            return (
+                "\(t.right) of \(t.total) right",
+                "Accuracy check, \(check.date.formatted(date: .abbreviated, time: .shortened)): \(t.right) right, \(t.ignored) ignored, \(t.wrong) wrong"
+            )
+        }
+        guard let t = state.quality?.total, t.total > 0 else { return nil }
+        return (
+            "About \(Int((t.rightShare * 100).rounded()))% recognized",
+            "An estimate from your calibration taps: \(t.right) right, \(t.ignored) ignored, \(t.wrong) wrong. Check Accuracy measures it with fresh taps."
+        )
+    }
+}
+
+struct ListeningLabel: View {
+    @Environment(AppState.self) private var state
+
+    var body: some View {
+        HStack(spacing: Space.s) {
+            Circle().fill(color).frame(width: 8, height: 8)
+            Text(text).font(.callout.weight(.medium)).fixedSize()
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var text: String {
+        switch state.sensor {
+        case .live: return !state.enabled ? "Paused" : state.testMode ? "Test mode" : "Listening"
+        case .starting: return "Starting…"
+        default: return "Sensor offline"
+        }
     }
 
     private var color: Color {
-        if !state.sensorAlive { return .orange }
-        return state.enabled ? .live : .secondary
-    }
-
-    private var title: String {
-        if !state.sensorAlive { return "Sensor offline" }
-        return state.enabled ? (state.testMode ? "Test mode" : "Listening") : "Paused"
-    }
-
-    private var subtitle: String {
-        if !state.sensorAlive {
-            switch state.helperStatus {
-            case .installed: return "Waiting for data"
-            case .outdated: return "Helper needs an update"
-            case .notInstalled: return "Helper not installed"
-            }
+        switch state.sensor {
+        case .live: return state.enabled ? .good : .secondary
+        case .starting: return .secondary
+        default: return .bad
         }
-        return state.testMode ? "Actions will not run" : "Tap the desk"
-    }
-}
-
-/// A status dot; when live it sends out a slow ring, like a sonar ping.
-struct PulseDot: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let color: Color
-    var pulsing = false
-
-    var body: some View {
-        ZStack {
-            if pulsing && !reduceMotion {
-                PhaseAnimator([false, true]) { on in
-                    Circle().stroke(color, lineWidth: 1.5)
-                        .scaleEffect(on ? 2.4 : 1)
-                        .opacity(on ? 0 : 0.7)
-                } animation: { on in
-                    on ? .easeOut(duration: 1.8) : .linear(duration: 0)
-                }
-            }
-            Circle().fill(color)
-        }
-        .frame(width: 8, height: 8)
-    }
-}
-
-struct NoticeBar: View {
-    let text: String
-    let dismiss: () -> Void
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-            Text(text).font(.callout).textSelection(.enabled)
-            Spacer()
-            Button(action: dismiss) { Image(systemName: "xmark") }
-                .buttonStyle(.borderless)
-                .help("Dismiss")
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(Color.orange.opacity(0.12))
-    }
-}
-
-/// The live sensor signal drawn like a seismogram: a mirrored ink trace on graph paper,
-/// log scale, with the red threshold needle a tap must cross.
-struct Seismograph: View {
-    @Environment(AppState.self) private var state
-    var compact = false
-
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 25, paused: !state.sensorAlive)) { _ in
-            let _ = state.pollSignal()
-            let h = state.signal
-            Canvas { ctx, size in
-                let mid = size.height / 2
-                func amp(_ g: Double) -> CGFloat {  // 1 mg ... 1 g, log scale, half height
-                    let v = (log10(max(g, 0.001)) + 3) / 3
-                    return mid * 0.92 * CGFloat(min(max(v, 0), 1))
-                }
-                if !compact {
-                    var grid = Path()
-                    for x in stride(from: 0, through: size.width, by: 8) {
-                        grid.move(to: CGPoint(x: x, y: 0)); grid.addLine(to: CGPoint(x: x, y: size.height))
-                    }
-                    for y in stride(from: mid.truncatingRemainder(dividingBy: 8), through: size.height, by: 8) {
-                        grid.move(to: CGPoint(x: 0, y: y)); grid.addLine(to: CGPoint(x: size.width, y: y))
-                    }
-                    ctx.stroke(grid, with: .color(.ink.opacity(0.05)), lineWidth: 0.5)
-                }
-                var axis = Path()
-                axis.move(to: CGPoint(x: 0, y: mid)); axis.addLine(to: CGPoint(x: size.width, y: mid))
-                ctx.stroke(axis, with: .color(.ink.opacity(0.18)), lineWidth: 0.5)
-
-                let step = size.width / CGFloat(SignalHistory.length - 1)
-                var trace = Path(), loud = Path()
-                for (i, v) in h.values.enumerated() where v > 0 {
-                    let x = CGFloat(i) * step, a = max(amp(v), 0.5)
-                    var line = Path()
-                    line.move(to: CGPoint(x: x, y: mid - a)); line.addLine(to: CGPoint(x: x, y: mid + a))
-                    if v > h.threshold { loud.addPath(line) } else { trace.addPath(line) }
-                }
-                ctx.stroke(trace, with: .color(.ink.opacity(0.4)), lineWidth: max(step * 0.6, 1))
-                ctx.stroke(loud, with: .color(.ink), lineWidth: max(step * 0.8, 1.4))
-
-                let t = amp(h.threshold)
-                var needle = Path()
-                for y in [mid - t, mid + t] {
-                    needle.move(to: CGPoint(x: 0, y: y)); needle.addLine(to: CGPoint(x: size.width, y: y))
-                }
-                ctx.stroke(needle, with: .color(.needle.opacity(0.85)), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
-
-                // the pen
-                if let last = h.values.last, state.sensorAlive {
-                    let a = amp(last)
-                    ctx.fill(
-                        Path(ellipseIn: CGRect(x: size.width - 3.5, y: mid - a - 2, width: 4, height: 4)),
-                        with: .color(.needle))
-                }
-            }
-        }
-        .background(compact ? Color.clear : Color.surface)
-        .overlay {
-            if !state.sensorAlive {
-                Text("No sensor data").font(.caption2).foregroundStyle(.secondary)
-            }
-        }
-        .accessibilityLabel("Live sensor signal")
     }
 }
