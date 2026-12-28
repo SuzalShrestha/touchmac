@@ -8,13 +8,14 @@ only supported line.
 
 ## Architecture notes
 
-- **`touchmacd`** runs as root solely to open the Apple SPU HID devices. It
+- On macOS 27 the app reads the sensor itself, and no root helper is installed.
+- **`touchmacd`**, for earlier macOS, runs as root solely to open the Apple SPU HID devices. It
   only _emits_ accelerometer/gyroscope samples to the app. It never
   runs shell commands or opens apps.
 - **Actions** (open app, shell, media keys, etc.) run inside the user-level
   `TouchMac.app` process under your account.
 - **Sensor channel.** Since v0.2.0 samples travel over a Unix socket at
-  `/var/run/com.sujal.touchmacd.sock`, not localhost UDP. Only root can create
+  `/var/run/com.sujal.touchmacd.v2.sock`, not localhost UDP. Only root can create
   it, and both ends check each other with `getpeereid`: the app accepts only a
   root peer (no fake taps from other processes, accounts or sandboxed apps),
   and the helper streams only to the console user or root (no motion data,
@@ -28,7 +29,8 @@ only supported line.
   `/Library/LaunchDaemons/com.sujal.touchmacd.plist`. Earlier versions ran the
   helper as root straight from the app bundle, which any process running as
   the user could replace before the next start. Update to v0.2.0 and use
-  Settings → Sensor → Reinstall Helper to move to the safe location.
+  Settings → Sensor → Reinstall to move to the safe location.
+- **Lock screen.** Taps run nothing while the screen is locked or another user is at the Mac.
 - The install script receives the bundle path as a POSIX-quoted argument, so
   unusual folder names (with spaces or quotes) cannot change the command.
 

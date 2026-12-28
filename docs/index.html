@@ -51,9 +51,9 @@
         <p class="eyebrow">Open source · Apple Silicon · macOS 14+</p>
         <h1>Tap the desk.<br /><span class="grad">Run the shortcut.</span></h1>
         <p class="lede">
-          TouchMac turns empty desk space around your MacBook into six configurable tap zones —
-          single or double tap. Open apps and websites, run Shortcuts, control music and volume, or
-          run any shell command. No dongles. Just the motion sensor already in the chassis.
+          TouchMac turns empty desk space around your MacBook into three or six tap spots — single
+          or double tap. Open apps and websites, run Shortcuts, control music and volume, or run any
+          shell command. No dongles. Just the motion sensor already in the chassis.
         </p>
         <div class="cta-row">
           <a
@@ -108,24 +108,24 @@
             <div class="card-num">01</div>
             <h3>Sense</h3>
             <p>
-              A small helper, installed once as a system service, reads the root-only sensor and
-              streams it only to you, over a local socket other apps and accounts cannot read.
+              TouchMac reads the motion sensor 800 times a second. On macOS versions that let only
+              the system do this, a small helper sends the data to you, and to nobody else.
             </p>
           </article>
           <article class="card">
             <div class="card-num">02</div>
             <h3>Detect</h3>
             <p>
-              Onset detection watches dynamic acceleration. The threshold rises in noisy rooms, and
-              taps while you type or click are ignored.
+              A tap is a short, sharp impulse. Typing, clicks, steady vibration and moving the Mac
+              are not, and are ignored.
             </p>
           </article>
           <article class="card">
             <div class="card-num">03</div>
             <h3>Match</h3>
             <p>
-              k-NN against your calibration taps maps the signature to a zone — or rejects the hit
-              if it is too ambiguous.
+              TouchMac compares the tap with your calibration taps. If it could be two spots, it
+              does nothing instead of guessing.
             </p>
           </article>
           <article class="card">
@@ -153,7 +153,7 @@
           <li><span class="dot"></span> Mission Control, sleep display</li>
           <li><span class="dot"></span> Any shell command</li>
           <li><span class="dot"></span> Test mode (flash only)</li>
-          <li><span class="dot"></span> Calibration accuracy score</li>
+          <li><span class="dot"></span> Accuracy check with fresh taps</li>
         </ul>
       </section>
 
@@ -173,10 +173,10 @@
                 <pre><code>xattr -cr ~/Downloads/TouchMac.app</code></pre>
               </li>
               <li>
-                Open the app. The welcome guide installs the sensor helper (admin password once — it
-                then starts with your Mac).
+                Open the app and tap your desk. The welcome guide shows the signal. (Before macOS 27
+                it first installs the sensor helper, with your admin password.)
               </li>
-              <li>Calibrate the six zones (~10 taps each), assign actions, tap the desk.</li>
+              <li>Choose three or six spots, tap each one ten times, and pick the actions.</li>
             </ol>
             <a
               class="btn btn-primary btn-sm"
