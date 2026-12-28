@@ -11,58 +11,78 @@ struct TouchMacApp: App {
             MainView()
                 .environment(state)
                 .environment(updater)
-                .onAppear { delegate.state = state }
+                .tint(Color.tap)
         }
-        .defaultSize(width: 1100, height: 760)
+        .defaultSize(width: 1040, height: 720)
         .windowResizability(.contentMinSize)
         .commands {
             CommandGroup(after: .appInfo) {
                 if updater.isConfigured {
-                    Button("Check for Updates…") { updater.checkForUpdates() }
-                        .disabled(!updater.canCheck)
+                    Button("Check for Updates…") { updater.checkForUpdates() }.disabled(!updater.canCheck)
                 }
+            }
+            CommandMenu("Taps") {
+                Button(state.enabled ? "Pause Detection" : "Resume Detection") { state.enabled.toggle() }.keyboardShortcut("p")
+                Toggle("Test Mode", isOn: $state.testMode).keyboardShortcut("t")
+                Divider()
+                Button("Calibrate All Spots") { state.calibrate(state.activeZones) }.keyboardShortcut("k").disabled(!state.canTrain)
+                Button("Check Accuracy") { state.checkAccuracy() }.keyboardShortcut("a", modifiers: [.command, .shift])
+                    .disabled(!state.canTrain || state.config.trainingSet.isEmpty)
             }
         }
 
+        Settings {
+            SettingsView().environment(state).environment(updater).tint(Color.tap)
+        }
+
         MenuBarExtra {
-            MenuPanel()
-                .environment(state)
-                .environment(updater)
+            MenuPanel().environment(state).environment(updater).tint(Color.tap)
         } label: {
-            Image(systemName: state.enabled && state.sensorAlive ? "hand.tap.fill" : "hand.tap")
+            MenuBarIcon().environment(state)
         }
         .menuBarExtraStyle(.window)
     }
 }
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    weak var state: AppState?
+    private var state: AppState? { AppState.current }
 
     func applicationWillFinishLaunching(_ notification: Notification) {
-        if let dir = Snapshot.directory { MainActor.assumeIsolated { Snapshot.run(to: dir) } }
-        // one copy only: a second one could not bind the sensor port anyway
+        if let dir = Snapshot.directory { Snapshot.run(to: dir) }
+        // one copy only: two would run every action twice
         guard let id = Bundle.main.bundleIdentifier else { return }
-        if let other = NSRunningApplication.runningApplications(withBundleIdentifier: id)
-            .first(where: { $0 != .current })
-        {
+        if let other = NSRunningApplication.runningApplications(withBundleIdentifier: id).first(where: { $0 != .current }) {
             other.activate()
             exit(0)
         }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // main window closed: live on in the menu bar, no Dock icon (SwiftUI's onDisappear does not fire here)
-        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { note in
-            guard let window = note.object as? NSWindow, window.sheetParent == nil, !(window is NSPanel),
-                window.canBecomeMain
-            else { return }
-            NSApp.setActivationPolicy(.accessory)
+        let center = NotificationCenter.default
+        // a window is open: a normal app with a Dock icon and menus. None: only the menu bar icon.
+        center.addObserver(forName: NSWindow.didBecomeMainNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { _ = NSApp.setActivationPolicy(.regular) }
+        }
+        center.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { [weak self] note in
+            MainActor.assumeIsolated {
+                guard let closing = note.object as? NSWindow, closing.isAppWindow else { return }
+                // nobody can see the guide any more, and it would swallow every tap
+                if closing.identifier?.rawValue.hasPrefix("main") == true { self?.state?.endTraining() }
+                if !NSApp.windows.contains(where: { $0 != closing && $0.isVisible && $0.isAppWindow }) { NSApp.setActivationPolicy(.accessory) }
+            }
+        }
+        let defaults = UserDefaults.standard
+        if defaults.bool(forKey: "onboarded"), defaults.object(forKey: "openWindowAtLaunch") as? Bool == false {
+            NSApp.windows.first { $0.isAppWindow }?.close()
         }
     }
 
+    func applicationWillTerminate(_ notification: Notification) { state?.saveIfNeeded() }
+
     /// Double-clicking the app while it runs in the menu bar brings the window back.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag { MainActor.assumeIsolated { state?.openMainWindow?() } }
+        if !flag { state?.openMainWindow?() }
         return true
     }
 
@@ -70,75 +90,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 }
 
-/// The menu bar panel: status, the live signal, the last taps, and the switches you use most.
-struct MenuPanel: View {
+/// Always there, also when no window ever opened: so it provides the way to open one.
+private struct MenuBarIcon: View {
     @Environment(AppState.self) private var state
-    @Environment(Updater.self) private var updater
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        @Bindable var state = state
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Text("TouchMac").font(.display(15))
-                Spacer()
-                PulseDot(
-                    color: state.sensorAlive ? (state.enabled ? .live : .secondary) : .orange,
-                    pulsing: state.sensorAlive && state.enabled)
-                Text(status).font(.caption).foregroundStyle(.secondary)
-            }
-            Seismograph()
-                .frame(height: 44)
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.hairline))
-
-            VStack(alignment: .leading, spacing: 6) {
-                if state.events.isEmpty {
-                    Text("No taps yet. Tap the desk beside your MacBook.")
-                        .font(.caption).foregroundStyle(.secondary)
-                } else {
-                    ForEach(state.events.prefix(3)) { event in
-                        EventRow(event: event, compact: true)
-                    }
-                }
-            }
-
-            Divider()
-            Toggle("Detect taps", isOn: $state.enabled)
-            Toggle("Test mode (no actions run)", isOn: $state.testMode)
-
-            if let version = updater.pendingVersion {
-                Button {
-                    updater.checkForUpdates()
-                } label: {
-                    Label("TouchMac \(version) is available", systemImage: "arrow.down.circle.fill")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .buttonStyle(.ink)
-            }
-
-            Divider()
-            HStack {
-                Button("Open TouchMac") {
+        Image(systemName: state.enabled && state.sensorAlive ? "hand.tap.fill" : "hand.tap")
+            .accessibilityLabel(state.enabled ? "TouchMac" : "TouchMac, paused")
+            .onAppear {
+                state.openMainWindow = {
                     openWindow(id: "main")
                     NSApp.activate()
                 }
-                .buttonStyle(.ink)
-                .keyboardShortcut(",")
-                Spacer()
-                Button("Quit") { NSApp.terminate(nil) }
-                    .buttonStyle(.inkQuiet)
-                    .keyboardShortcut("q")
             }
-        }
-        .toggleStyle(.switch)
-        .controlSize(.small)
-        .padding(14)
-        .frame(width: 300)
     }
+}
 
-    private var status: String {
-        if !state.sensorAlive { return "Sensor offline" }
-        return state.enabled ? (state.testMode ? "Test mode" : "Listening") : "Paused"
-    }
+private extension NSWindow {
+    /// The main or the settings window; not a sheet, a panel or the menu bar panel.
+    var isAppWindow: Bool { canBecomeMain && sheetParent == nil && !(self is NSPanel) }
 }

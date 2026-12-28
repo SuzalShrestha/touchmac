@@ -91,7 +91,8 @@ enum ActionRunner {
         case .previousTrack:
             postMediaKey(18, done: done)  // NX_KEYTYPE_PREVIOUS
         case .screenshot:
-            exec("/usr/sbin/screencapture", ["-ic"], done: done)
+            // a selection the user cancels with Esc also ends with an error code, but says nothing
+            exec("/usr/sbin/screencapture", ["-ic"]) { done($0?.hasPrefix("Exited with code") == true ? nil : $0) }
         case .missionControl:
             NSWorkspace.shared.openApplication(
                 at: URL(fileURLWithPath: "/System/Applications/Mission Control.app"),
@@ -105,32 +106,30 @@ enum ActionRunner {
     }
 
     private static var userShell: String {
-        if let pw = getpwuid(getuid()), let shell = pw.pointee.pw_shell { return String(cString: shell) }
-        return "/bin/zsh"
+        guard let pw = getpwuid(getuid()), let shell = pw.pointee.pw_shell.map({ String(cString: $0) }) else { return "/bin/zsh" }
+        return shell.hasSuffix("csh") ? "/bin/zsh" : shell  // csh and tcsh refuse "-l -c"
     }
 
+    /// No thread waits for the process: a command may run for hours, or leave a child behind that keeps
+    /// its output open. Errors go to a file for the same reason; a pipe would wait for that child.
     private static func exec(_ path: String, _ args: [String], done: @escaping (String?) -> Void) {
+        let errors = FileManager.default.temporaryDirectory.appendingPathComponent("touchmac-\(UUID().uuidString).txt")
+        FileManager.default.createFile(atPath: errors.path, contents: nil, attributes: [.posixPermissions: 0o600])
         let p = Process()
         p.executableURL = URL(fileURLWithPath: path)
         p.arguments = args
-        let err = Pipe()
-        p.standardError = err
+        p.standardInput = FileHandle.nullDevice
         p.standardOutput = FileHandle.nullDevice
-        DispatchQueue.global().async {
-            var message: String?
-            do {
-                try p.run()
-                // read before waiting so a chatty command cannot fill the pipe and hang
-                let data = err.fileHandleForReading.readDataToEndOfFile()
-                p.waitUntilExit()
-                if p.terminationStatus != 0 {
-                    let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    message = text.isEmpty ? "Exited with code \(p.terminationStatus)" : String(text.prefix(200))
-                }
-            } catch {
-                message = error.localizedDescription
-            }
+        p.standardError = FileHandle(forWritingAtPath: errors.path) ?? .nullDevice
+        p.terminationHandler = { p in
+            let text = (try? String(contentsOf: errors, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            try? FileManager.default.removeItem(at: errors)
+            let message = p.terminationStatus == 0 ? nil : text.isEmpty ? "Exited with code \(p.terminationStatus)" : String(text.prefix(200))
             DispatchQueue.main.async { done(message) }
+        }
+        do { try p.run() } catch {
+            try? FileManager.default.removeItem(at: errors)
+            done(error.localizedDescription)
         }
     }
 

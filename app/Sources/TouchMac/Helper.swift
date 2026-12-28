@@ -68,12 +68,8 @@ enum Helper {
             """
             launchctl bootout system/\(label) 2>/dev/null || true
             pkill -x touchmacd 2>/dev/null || true
-            rm -f \(plistPath) \(installedBinary) /var/run/touchmacd.pid \(SensorWire.socketPath)
+            rm -f \(plistPath) \(installedBinary) /var/run/touchmacd.pid /var/run/com.sujal.touchmacd.sock \(SensorWire.socketPath)
             """, done: done)
-    }
-
-    static func restart(done: @escaping (String?) -> Void) {
-        runAsAdmin("launchctl kickstart -k system/\(label)", done: done)
     }
 
     /// POSIX single-quote escaping, safe for any path (including ones with ' in them).
