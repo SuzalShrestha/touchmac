@@ -3,3 +3,4 @@ app/build/
 app/Package.resolved
 CHANGELOG.md
 package-lock.json
+.release-please-manifest.json
