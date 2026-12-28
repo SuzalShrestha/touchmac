@@ -32,6 +32,7 @@ CI runs the same checks on every pull request (`.github/workflows/ci.yml`).
 
 Snapshot mode (`TouchMac --snapshot <dir>`) never connects to the sensor and never writes your settings.
 Use it for before and after pictures of UI changes. It also warns when a page is taller than the window.
+Your terminal needs the Screen Recording permission for complete pictures.
 
 ## Commit messages
 
@@ -51,6 +52,15 @@ Pull requests are squash-merged, so the PR title must follow the same rule.
    zips it, signs the zip with the update key, and attaches the zip and `appcast.xml`.
 3. Installed copies find the new `appcast.xml` and offer the update.
 
+To sign and notarize on your own Mac (needs a Developer ID Application certificate):
+
+```sh
+xcrun notarytool store-credentials touchmac   # once
+SIGN_ID="Developer ID Application: Your Name (TEAMID)" NOTARY_PROFILE=touchmac sh app/make_app.sh
+```
+
+The release workflow still signs ad hoc: it has no certificate.
+
 One-time maintainer setup for signed updates: `sh scripts/setup-update-signing.sh`.
 It creates the EdDSA key in the keychain, writes the public key to `app/Info.plist`,
 and stores the private key as the `SPARKLE_PRIVATE_KEY` repository secret.
@@ -60,16 +70,15 @@ Keep a backup of that key. Without it, installed copies reject every new update.
 
 - Detection quality (feature design, near and far separation). Measure changes against the real-tap
   fixture in `app/Sources/selftest/Fixture.swift`, and add fixtures from other Macs and desks.
-- Developer ID signing and notarization, so the first download needs no `xattr`.
 - More actions (Focus modes, brightness).
 - Hardware reports: use the "Hardware report" issue form.
 
 ## Design notes
 
-- Colours, type and buttons live in `app/Sources/TouchMac/Design/Theme.swift`. Each zone has one hue,
-  used everywhere that zone appears.
-- The desk picture is a SceneKit scene rendered once to an image (`DeskRender.swift`).
-  The glows, ripples and calibration dots are SwiftUI views drawn over it at projected positions.
+- Colours, spacing, radii and motion live in `app/Sources/TouchMac/Design/Theme.swift`. Surfaces are
+  neutral; the one accent means "this spot". Green, orange and red mean status only.
+- `DeskMap` places every spot where you tap it. Use it for each new picture of the desk.
+- Prefer native controls and system text styles.
 - Respect Reduce Motion. Keep every control reachable with the keyboard and VoiceOver.
 
 ## Code layout

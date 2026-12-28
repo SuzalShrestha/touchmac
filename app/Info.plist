@@ -31,6 +31,8 @@
     <string>https://github.com/SuzalShrestha/touchmac/releases/latest/download/appcast.xml</string>
     <key>SUPublicEDKey</key>
     <string>topfNvobrKeB38w2T7+8P4R/CEXwkXwC9OIIeW0fSzM=</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>A command or shortcut that you assigned to a tap wants to control another app.</string>
     <key>NSHumanReadableCopyright</key>
     <string>© 2026 Sujal Shrestha</string>
 </dict>
